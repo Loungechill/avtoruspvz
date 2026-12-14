@@ -1,0 +1,49 @@
+name: Update combined Autorus feed
+
+on:
+  push:
+    branches: [main]
+    paths: [build_feed.py, .github/workflows/feed.yml]
+  schedule:
+    - cron: '37 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: autorus-combined-feed
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download, merge and validate all eleven sources
+        run: python build_feed.py
+      - name: Write build summary
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r = json.load(open('dist/report.json'))
+          print(f"Offers: {r['offers']:,}; categories: {r['categories']}; size: {r['bytes'] / 1e6:.2f} MB")
+          print(f"Duplicate IDs removed: {r['duplicates']}")
+          print('\n| Source | Offers | Added | Duplicates |\n|---|---:|---:|---:|')
+          for s in r['sources']:
+              print(f"| {s['source'].rsplit('/', 1)[-1]} | {s['offers']} | {s['added']} | {s['duplicates']} |")
+          PY
+      - name: Publish verified XML
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="feed-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" dist/feed.xml dist/report.json \
+            --draft --target "$GITHUB_SHA" \
+            --title "Combined Autorus feed $(date -u +%F)" \
+            --notes "All eleven sources merged. Original product and category IDs preserved. See report.json for counts and checksum."
+          gh release edit "$tag" --draft=false --latest
